@@ -1,0 +1,153 @@
+# MedSignal — development stack.
+#   cp .env.example .env   # then set POSTGRES_PASSWORD
+#   docker compose up --build
+#
+# Credentials come from .env (never hard-coded). Host ports are configurable
+# to avoid clashing with services already running on your machine.
+#
+# Optional Virtual Hospital (local HAPI FHIR R4 server with SIMULATED data only):
+#   docker compose --profile virtual-hospital up -d fhir
+# See docs/VIRTUAL_HOSPITAL_FHIR_GUIDE.md.
+
+name: medsignal
+
+services:
+  db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-medsignal}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+      POSTGRES_DB: ${POSTGRES_DB:-medsignal}
+    ports:
+      - "${POSTGRES_HOST_PORT:-5434}:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+
+  backend:
+    build:
+      context: ./backend
+    restart: unless-stopped
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      # Inside the compose network the database is reachable as "db:5432".
+      POSTGRES_HOST: db
+      POSTGRES_PORT: "5432"
+      DATABASE_URL: ""
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+      CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:3000}
+      # Local virtual-hospital FHIR server (compose service "fhir"; optional profile).
+      FHIR_BASE_URL: ${FHIR_INTERNAL_BASE_URL:-http://fhir:8080/fhir}
+      # AI assistant provider as seen from inside the container (a model server on the
+      # host is reached via host.docker.internal). Defaults to AI_BASE_URL from .env.
+      AI_BASE_URL: ${AI_INTERNAL_BASE_URL:-${AI_BASE_URL:-}}
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    command: >
+      sh -c "alembic upgrade head &&
+             uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload --reload-dir app"
+    volumes:
+      - ./backend/app:/app/app
+      - ./backend/alembic:/app/alembic
+    ports:
+      - "${BACKEND_HOST_PORT:-8000}:8000"
+    depends_on:
+      db:
+        condition: service_healthy
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request; urllib.request.urlopen('http://localhost:8000/api/v1/health', timeout=3)"
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+
+  frontend:
+    build:
+      context: ./frontend
+      target: dev
+    restart: unless-stopped
+    environment:
+      # Read by the browser, so it must use the host-published backend port.
+      NEXT_PUBLIC_API_BASE_URL: ${NEXT_PUBLIC_API_BASE_URL:-http://localhost:8000/api/v1}
+      WATCHPACK_POLLING: "true"
+    volumes:
+      - ./frontend:/app
+      - /app/node_modules
+      - /app/.next
+    ports:
+      - "${FRONTEND_HOST_PORT:-3000}:3000"
+    depends_on:
+      backend:
+        condition: service_healthy
+
+  # --- Virtual Hospital (optional profile) -------------------------------------
+  # One-shot: make the dedicated FHIR volume writable for HAPI's non-root user.
+  fhir-volume-init:
+    image: hapiproject/hapi:v8.10.0-3-tomcat
+    profiles: ["virtual-hospital"]
+    user: "0:0"
+    entrypoint: ["sh", "-c", "chown -R 65532:0 /data/hapi"]
+    volumes:
+      - fhir_data:/data/hapi
+
+  # HAPI FHIR JPA server (R4), pinned. Uses its OWN embedded H2 database on its own
+  # volume; it never connects to MedSignal's PostgreSQL. Published on 127.0.0.1 only
+  # (the local server has no authentication and holds simulated data only).
+  fhir:
+    image: hapiproject/hapi:v8.10.0-3-tomcat
+    profiles: ["virtual-hospital"]
+    restart: unless-stopped
+    # Tomcat runs as the image's non-root user; it needs a writable CATALINA_BASE to
+    # unpack the bundled WAR, so one is assembled under /tmp at start-up.
+    entrypoint:
+      - sh
+      - -c
+      - >-
+        B=/tmp/catalina-base;
+        mkdir -p $$B/logs $$B/work $$B/temp $$B/webapps &&
+        cp -r /usr/local/tomcat/conf $$B/ &&
+        ln -sf /usr/local/tomcat/webapps/ROOT.war $$B/webapps/ROOT.war &&
+        CATALINA_BASE=$$B exec catalina.sh run
+    environment:
+      # Upper-case Spring names: dotted variable names do not survive the sh wrapper.
+      SPRING_DATASOURCE_URL: jdbc:h2:file:/data/hapi/h2;DB_CLOSE_ON_EXIT=FALSE
+      HAPI_FHIR_FHIR_VERSION: R4
+      HAPI_FHIR_ALLOW_EXTERNAL_REFERENCES: "false"
+      # Lets "virtual_hospital.cli reset" delete tagged synthetic resources in id chunks.
+      HAPI_FHIR_ALLOW_MULTIPLE_DELETE: "true"
+      # Polling repeats identical searches; never serve them from the search cache.
+      HAPI_FHIR_REUSE_CACHED_SEARCH_RESULTS_MILLIS: "0"
+      JAVA_TOOL_OPTIONS: ${FHIR_JAVA_OPTIONS:--Xmx768m}
+    volumes:
+      - fhir_data:/data/hapi
+    ports:
+      - "127.0.0.1:${FHIR_HOST_PORT:-8090}:8080"
+    depends_on:
+      fhir-volume-init:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "-o", "/dev/null", "http://localhost:8080/fhir/metadata"]
+      interval: 15s
+      timeout: 10s
+      retries: 5
+      start_period: 120s
+    deploy:
+      resources:
+        limits:
+          memory: 1536M
+
+volumes:
+  postgres_data:
+  fhir_data:
