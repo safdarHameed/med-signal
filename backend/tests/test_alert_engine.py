@@ -302,6 +302,39 @@ def test_timeline_is_future_independent_and_deterministic() -> None:
     assert _state(again, at(600)) == _state(full, at(600))
 
 
+def test_cached_timeline_loads_only_when_the_result_can_differ() -> None:
+    """A moving end (live view) reuses the timeline until data or a grid point is new."""
+    data = _scenario()
+    stay_id, version = uuid.uuid4(), (len(data), None, None)
+    loads = 0
+
+    def load() -> list[ObsView]:
+        nonlocal loads
+        loads += 1
+        return data
+
+    def get(minutes: float) -> tl.Timeline:
+        end = at(minutes)
+        available = sum(o.available_at <= end for o in data)
+        return tl.cached_timeline(stay_id, version, available, load, T0, end)
+
+    tl.clear_cache()
+    try:
+        first = get(541)
+        assert get(541) is first and get(544) is first  # same data, same grid step
+        assert loads == 1
+        assert _state(first.episodes, at(544)) == _state(
+            build_timeline(data, T0, at(544)).episodes, at(544)
+        )
+        assert get(556) is not first  # the 555 min grid point passed
+        before = get(586)
+        assert get(589) is before
+        assert get(591) is not before  # the values recorded at 590 min became available
+        assert loads == 4
+    finally:
+        tl.clear_cache()
+
+
 def test_spo2_dips_raise_clear_and_recur_and_late_data_is_not_used_early() -> None:
     eps = [e for e in build_timeline(_scenario(), T0, at(600)).episodes if e.raised_at]
     spo2 = [e for e in eps if e.onset.rule_id == "CLIN-SPO2-LOW"]

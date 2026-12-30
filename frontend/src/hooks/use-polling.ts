@@ -15,8 +15,12 @@ export type PollingResult<T> = PollingState<T> & {
 };
 
 /**
- * Periodically runs an async fetcher, aborting in-flight requests on unmount
- * or when a newer poll starts. Returns the latest state plus a manual refresh.
+ * Periodically runs an async fetcher and returns the latest state plus a manual refresh.
+ *
+ * - An interval tick is skipped while a request is still in flight, so a response slower
+ *   than the interval is awaited instead of being aborted and restarted forever.
+ * - Polling pauses while the tab is hidden and refreshes once when it becomes visible.
+ * - A manual refresh replaces the in-flight request; unmount aborts it.
  */
 export function usePolling<T>(
   fetcher: (signal: AbortSignal) => Promise<T>,
@@ -51,18 +55,28 @@ export function usePolling<T>(
         error: error instanceof Error ? error : new Error(String(error)),
       }));
     } finally {
-      if (controllerRef.current === controller) setIsFetching(false);
+      if (controllerRef.current === controller) {
+        controllerRef.current = null;
+        setIsFetching(false);
+      }
     }
   }, []);
 
   useEffect(() => {
     // Initial poll, then on an interval. setState happens asynchronously after the fetch.
-    const initial = setTimeout(run, 0);
-    const id = setInterval(run, intervalMs);
+    const tick = () => {
+      if (document.hidden || controllerRef.current) return;
+      void run();
+    };
+    const initial = setTimeout(tick, 0);
+    const id = setInterval(tick, intervalMs);
+    document.addEventListener("visibilitychange", tick);
     return () => {
       clearTimeout(initial);
       clearInterval(id);
+      document.removeEventListener("visibilitychange", tick);
       controllerRef.current?.abort();
+      controllerRef.current = null;
     };
   }, [run, intervalMs]);
 

@@ -15,6 +15,7 @@ data version.
 """
 
 import bisect
+import threading
 import uuid
 from collections import OrderedDict, defaultdict
 from collections.abc import Callable, Sequence
@@ -123,25 +124,42 @@ def build_timeline(
 
 _CACHE: "OrderedDict[tuple[object, ...], Timeline]" = OrderedDict()
 _CACHE_SIZE = 64
+_CACHE_LOCK = threading.Lock()  # sync endpoints run in a threadpool
 
 
 def cached_timeline(
     stay_id: uuid.UUID,
     data_version: tuple[object, ...],
-    observations: Sequence[ObsView],
+    available_count: int,
+    load: Callable[[], Sequence[ObsView]],
     admission: datetime,
     end: datetime,
 ) -> Timeline:
-    key = (stay_id, data_version, end)
-    if key in _CACHE:
+    """Timeline of a stay up to ``end``, built at most once per distinct result.
+
+    ``end`` only enters ``build_timeline`` through the evaluation instants: the
+    availability instants of the observations available by ``end`` and the grid points
+    up to ``end``. For one data version the set of available observations only grows
+    with ``end``, so two ends with the same ``available_count`` and the same number of
+    grid steps yield the same timeline. Keying on those (not on ``end`` itself) lets a
+    live view, whose end is "now", reuse the timeline until new data arrives or the next
+    grid point passes. ``load`` is only called on a miss.
+    """
+    key = (stay_id, data_version, available_count, (end - admission) // EVALUATION_GRID)
+    with _CACHE_LOCK:
+        cached = _CACHE.get(key)
+        if cached is not None:
+            _CACHE.move_to_end(key)
+            return cached
+    timeline = build_timeline(load(), admission, end)
+    with _CACHE_LOCK:
+        _CACHE[key] = timeline
         _CACHE.move_to_end(key)
-        return _CACHE[key]
-    timeline = build_timeline(observations, admission, end)
-    _CACHE[key] = timeline
-    if len(_CACHE) > _CACHE_SIZE:
-        _CACHE.popitem(last=False)
+        while len(_CACHE) > _CACHE_SIZE:
+            _CACHE.popitem(last=False)
     return timeline
 
 
 def clear_cache() -> None:
-    _CACHE.clear()
+    with _CACHE_LOCK:
+        _CACHE.clear()

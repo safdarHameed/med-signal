@@ -35,20 +35,29 @@ MAX_LISTED = 50
 
 
 def stay_timeline(session: Session, window: ReplayWindow) -> Timeline:
-    """Timeline of a stay up to its window end (discharge, or now for live views)."""
-    version = session.execute(
+    """Timeline of a stay up to its window end (discharge, or now for live views).
+
+    One aggregate query identifies the cached timeline; the stay's observations are only
+    loaded when it has to be built.
+    """
+    stay_id, end = window.stay_id, window.discharge
+    *version, available_count = session.execute(
         select(
-            func.count(), func.max(Observation.created_at), func.max(Observation.received_at)
-        ).where(Observation.icu_stay_id == window.stay_id)
+            func.count(),
+            func.max(Observation.created_at),
+            func.max(Observation.received_at),
+            func.count().filter(Observation.available_at_expression() <= end),
+        ).where(Observation.icu_stay_id == stay_id)
     ).one()
-    observations = [
-        ObsView.from_model(o)
-        for o in session.scalars(
-            select(Observation).where(Observation.icu_stay_id == window.stay_id)
-        )
-    ]
+
+    def load() -> list[ObsView]:
+        return [
+            ObsView.from_model(o)
+            for o in session.scalars(select(Observation).where(Observation.icu_stay_id == stay_id))
+        ]
+
     return cached_timeline(
-        window.stay_id, tuple(version), observations, window.admission, window.discharge
+        stay_id, tuple(version), int(available_count), load, window.admission, end
     )
 
 
