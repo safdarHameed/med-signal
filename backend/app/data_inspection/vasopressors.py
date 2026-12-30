@@ -39,7 +39,8 @@ def _episodes(events: pd.DataFrame, gap_hours: float = 1.0) -> pd.DataFrame:
     ev = events.sort_values(["stay_id", "starttime"])
     episodes = []
     for stay_id, grp in ev.groupby("stay_id"):
-        cur_start, cur_end = None, None
+        cur_start: Any = None
+        cur_end: Any = None
         for start, end in zip(grp["starttime"], grp["endtime"], strict=True):
             if cur_start is None:
                 cur_start, cur_end = start, end
