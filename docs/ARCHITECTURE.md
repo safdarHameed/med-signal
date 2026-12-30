@@ -17,9 +17,9 @@ communicate only over a versioned REST API.
 │  - Feature modules       │  ◀───────────────────────   │  │ api/  (routers, deps)      │  │
 │  - Typed API client      │                             │  ├────────────────────────────┤  │
 └──────────────────────────┘                             │  │ services / domain modules  │  │
-                                                         │  │ ingestion · simulation ·   │  │
-                                                         │  │ data_quality · risk_engine │  │
-                                                         │  │ agents · alerts · analytics│  │
+                                                         │  │ ingestion · replay ·       │  │
+                                                         │  │ data_quality · ai_assistant│  │
+                                                         │  │ alert_engine · analytics   │  │
                                                          │  ├────────────────────────────┤  │
                                                          │  │ db/ (SQLAlchemy, Alembic)  │  │
                                                          │  └─────────────┬──────────────┘  │
@@ -295,11 +295,7 @@ See [ANALYTICS_EVALUATION_GUIDE.md](ANALYTICS_EVALUATION_GUIDE.md).
 | Module          | Status |
 | --------------- | ---------------------- |
 | `ingestion/`    | **Implemented (Phase 6)** for MIMIC-IV demo v2.2: patients, stays, vital observations and vasopressor segments, with full provenance. Never downloads data. |
-| `simulation/`   | Superseded by `app/replay/` (Phase 7) for historical replay. Reserved for future scenario simulation. |
 | `data_quality/` | **Implemented (Phase 8).** Freshness, completeness, plausibility, consistency and provenance assessment at a point in time. |
-| `risk_engine/`  | Reserved for serving a model **only after** it passes the Phase 10 feasibility gate and patient-level validation (`app/risk_prediction/`). Transparent baselines and penalised logistic regression come first; no complex models or explainability before a defensible model exists. |
-| `agents/`       | Superseded by `app/ai_assistant/` (Phase 12): grounded, read-only explanations of observations, data quality and alerts. |
-| `alerts/`       | Superseded by `app/alert_engine/` (Phase 11): rule-based clinical observation and data-verification alerts with episodes and lifecycle. No risk model input. |
 | `analytics/`    | **Implemented (Phase 13).** Descriptive analytics per source: data received, data-quality results, experimental alert activity and a traceable evaluation summary. No model performance (none exists). |
 
 **Dependency rule:** route handlers → services → domain modules → `db/`. Domain modules
@@ -362,7 +358,7 @@ database runs in Docker Compose with a persistent named volume.
 ```
 
 There is **no risk engine in this flow.** The Phase 10 feasibility gate failed, so no
-risk score is computed (`risk_engine/` is reserved and empty). Data quality and alerts
+risk score is computed. Data quality and alerts
 are separate signals: a data-verification alert says nothing about the patient's
 condition.
 
